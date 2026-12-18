@@ -1,0 +1,139 @@
+# Starter pipeline
+# Start with a minimal pipeline that you can customize to build and deploy your code.
+# Add steps that build, run tests, deploy, and more:
+# https://aka.ms/yaml
+pr: none
+
+parameters:
+- name: DEPLOY_TO_ENV
+  displayName: Deploy to Environment
+  type: string
+  default: dev
+  values:
+    - dev
+    - int
+    - staging
+
+trigger:
+- main
+
+pool:
+  name: Dev-MSCA-CDB-DOL-Pool
+
+steps:
+- bash: |
+    echo "Starting deploy pipeline"
+  displayName: 'Starting deploy pipeline...'
+
+- bash: |
+    mkdir -p "$(Agent.ToolsDirectory)/vault"
+    curl -fsSL https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_linux_amd64.zip -o vault.zip
+    /opt/az/bin/python3 -m zipfile -e vault.zip "$(Agent.ToolsDirectory)/vault"
+    chmod +x "$(Agent.ToolsDirectory)/vault/vault"
+    export PATH="$(Agent.ToolsDirectory)/vault:$PATH"
+    echo "##vso[task.prependpath]$(Agent.ToolsDirectory)/vault"
+    vault version    
+  displayName: 'Install Vault CLI'
+
+- bash: |
+    set -euo pipefail
+
+    export VAULT_ADDR=https://vault.dev-dp.admin.dts-stn.com
+    JWT=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+    export VAULT_TOKEN=$(vault write -field=token auth/kubernetes/login role=canada-disability-benefit-portal jwt="$JWT")
+
+    cloud_acr_domain="$(vault kv get -field=CLOUD_ACR_DOMAIN dts-common/AZURE_DTS_DEV_SUB)"
+    cloud_k8s_cluster_name="$(vault kv get -field=CLOUD_K8S_CLUSTER_NAME dts-common/AZURE_DTS_DEV_SUB)"
+    cloud_k8s_rg="$(vault kv get -field=CLOUD_K8S_RG dts-common/AZURE_DTS_DEV_SUB)"
+    cloud_subscription="$(vault kv get -field=CLOUD_SUBSCRIPTION dts-common/AZURE_DTS_DEV_SUB)"
+    cloud_tenant_id="$(vault kv get -field=CLOUD_TENANT_ID dts-common/AZURE_DTS_DEV_SUB)"
+    teamcity_spn_id="$(vault kv get -field=TEAMCITY_SPN_ID canada-disability-benefit-portal/TEAMCITY)"
+    teamcity_spn_pass="$(vault kv get -field=TEAMCITY_SPN_PASSWORD canada-disability-benefit-portal/TEAMCITY)"
+
+    set_vault_variable() {
+      local name="$1"
+      local value="$2"
+      value="${value//'%'/'%AZP25'}"
+      value="${value//';'/'%AZP3B'}"
+      value="${value//']'/'%AZP5D'}"
+      value="${value//$'\r'/'%0D'}"
+      value="${value//$'\n'/'%0A'}"
+      printf '##vso[task.setvariable variable=%s;issecret=true]%s\n' "$name" "$value"
+    }
+
+    set_vault_variable CLOUD_ACR_DOMAIN "$cloud_acr_domain"
+    set_vault_variable CLOUD_K8S_CLUSTER_NAME "$cloud_k8s_cluster_name"
+    set_vault_variable CLOUD_K8S_RG "$cloud_k8s_rg"
+    set_vault_variable CLOUD_SUBSCRIPTION "$cloud_subscription"
+    set_vault_variable CLOUD_TENANT_ID "$cloud_tenant_id"
+    set_vault_variable TEAMCITY_SPN_ID "$teamcity_spn_id"
+    set_vault_variable TEAMCITY_SPN_PASS "$teamcity_spn_pass"
+  env:
+    VAULT_ROLE_ID: $(DTS_VAULT_ROLE_ID)
+    VAULT_SECRET_ID: $(DTS_VAULT_SECRET_ID)
+  displayName: 'Import secrets from Vault'
+  timeoutInMinutes: 3
+
+- bash: |
+    set -euo pipefail
+    umask 077
+    mkdir -p ./tmp
+
+    az login --service-principal \
+      --tenant "$CLOUD_TENANT_ID" \
+      --username "$TEAMCITY_SPN_ID" \
+      --password "$TEAMCITY_SPN_PASS" \
+
+    az acr login --name "$CLOUD_ACR_DOMAIN" \
+      --subscription "$CLOUD_SUBSCRIPTION"
+
+    az aks get-credentials --overwrite-existing \
+      --subscription "$CLOUD_SUBSCRIPTION" \
+      --resource-group "$CLOUD_K8S_RG" \
+      --name "$CLOUD_K8S_CLUSTER_NAME" \
+      --file ./tmp/dts-dev-sced-rhp-akscluster.yaml
+
+    kubelogin convert-kubeconfig \
+      --login azurecli \
+      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml
+  env:
+    CLOUD_TENANT_ID: $(CLOUD_TENANT_ID)
+    CLOUD_ACR_DOMAIN: $(CLOUD_ACR_DOMAIN)
+    CLOUD_SUBSCRIPTION: $(CLOUD_SUBSCRIPTION)
+    CLOUD_K8S_RG: $(CLOUD_K8S_RG)
+    CLOUD_K8S_CLUSTER_NAME: $(CLOUD_K8S_CLUSTER_NAME)
+    TEAMCITY_SPN_ID: $(TEAMCITY_SPN_ID)
+    TEAMCITY_SPN_PASS: $(TEAMCITY_SPN_PASS)
+  displayName: 'Log in to Azure and configure AKS credentials'
+
+- bash: |
+    set -euo pipefail
+
+    kubectl apply \
+      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
+      --kustomize ./gitops/nonprod/overlays/shared/ \
+      --namespace canada-disability-benefit-portal \
+      --force
+  displayName: 'Synchronize to shared environment'
+
+- bash: |
+    set -euo pipefail
+    
+    kubectl apply \
+      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
+      --kustomize ./gitops/nonprod/overlays/${DEPLOY_TO_ENV}/ \
+      --namespace canada-disability-benefit-portal \
+      --force
+  env:
+    DEPLOY_TO_ENV: ${{ parameters.DEPLOY_TO_ENV }}
+  displayName: 'Synchronize to DEPLOY_TO_ENV environment'
+
+- bash: |
+    set -euo pipefail
+
+    kubectl rollout restart deployment/frontend-${DEPLOY_TO_ENV} \
+      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
+      --namespace canada-disability-benefit-portal
+  env:
+    DEPLOY_TO_ENV: ${{ parameters.DEPLOY_TO_ENV }}
+  displayName: 'Restart DEPLOY_TO_ENV environment'
