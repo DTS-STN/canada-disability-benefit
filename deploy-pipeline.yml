@@ -108,16 +108,6 @@ steps:
 
 - bash: |
     set -euo pipefail
-
-    kubectl apply \
-      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
-      --kustomize ./gitops/nonprod/overlays/shared/ \
-      --namespace canada-disability-benefit-portal \
-      --force
-  displayName: 'Synchronize to shared environment'
-
-- bash: |
-    set -euo pipefail
     
     kubectl apply \
       --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
