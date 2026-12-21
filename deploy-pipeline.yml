@@ -82,7 +82,7 @@ steps:
     az login --service-principal \
       --tenant "$CLOUD_TENANT_ID" \
       --username "$TEAMCITY_SPN_ID" \
-      --password "$TEAMCITY_SPN_PASS" \
+      --password "$TEAMCITY_SPN_PASS"
 
     az acr login --name "$CLOUD_ACR_DOMAIN" \
       --subscription "$CLOUD_SUBSCRIPTION"
