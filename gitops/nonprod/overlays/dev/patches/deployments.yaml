@@ -12,6 +12,7 @@ spec:
     spec:
       containers:
         - name: frontend
+          image: dtsrhpprodscedspokeacr.azurecr.io/canada-disability-benefit/cdb-frontend:0.0.0-c6855341-000bf
           envFrom:
             - configMapRef:
                 name: frontend
