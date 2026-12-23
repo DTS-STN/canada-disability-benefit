@@ -117,13 +117,3 @@ steps:
   env:
     DEPLOY_TO_ENV: ${{ parameters.DEPLOY_TO_ENV }}
   displayName: 'Synchronize to DEPLOY_TO_ENV environment'
-
-- bash: |
-    set -euo pipefail
-
-    kubectl rollout restart deployment/frontend-${DEPLOY_TO_ENV} \
-      --kubeconfig ./tmp/dts-dev-sced-rhp-akscluster.yaml \
-      --namespace canada-disability-benefit-portal
-  env:
-    DEPLOY_TO_ENV: ${{ parameters.DEPLOY_TO_ENV }}
-  displayName: 'Restart DEPLOY_TO_ENV environment'
